@@ -6,10 +6,12 @@ import AppIntents
 struct N60PodsWidgetBundle: WidgetBundle {
     var body: some Widget {
         N60BatteryWidget()
+        N60LiveActivityWidget()
         if #available(iOS 18.0, *) {
             N60CycleModeControl()
             N60ANCControl()
             N60TransparencyControl()
+            N60ConversationControl()
         }
     }
 }
@@ -154,5 +156,19 @@ struct N60TransparencyControl: ControlWidget {
         }
         .displayName("N60 通透模式")
         .description("一键开启 QCY N60 通透模式。")
+    }
+}
+
+@available(iOS 18.0, *)
+struct N60ConversationControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.n60pods.control.conversation") {
+            ControlWidgetButton(action: ToggleConversationModeIntent()) {
+                let active = N60SharedState.shared.isConversationMode
+                Label(active ? "退出对话" : "对话模式", systemImage: "cup.and.saucer.fill")
+            }
+        }
+        .displayName("N60 对话模式")
+        .description("一键暂停音乐并切人声增强通透；再按恢复降噪与播放。")
     }
 }

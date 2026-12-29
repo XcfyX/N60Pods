@@ -28,8 +28,18 @@ final class N60BLEManager: NSObject, ObservableObject {
     @Published var deviceName: String = N60SharedState.shared.deviceName
     @Published var modeState: N60Protocol.ModeState = N60SharedState.shared.modeState
     @Published var batteryState: N60Protocol.BatteryState = N60SharedState.shared.batteryState
-    @Published var wearDetectionEnabled: Bool?
+    @Published var wearDetectionEnabled: Bool = N60SharedState.shared.wearDetection
+    @Published var promptVolume: Int = N60SharedState.shared.promptVolume
+    @Published var promptVolumeMax: Int = 15
+    @Published var channelBalance: Int = N60SharedState.shared.channelBalance
+    @Published var isConversationMode: Bool = N60SharedState.shared.isConversationMode
+    @Published var currentRSSI: Int?
     @Published var logs: [String] = []
+
+    /// Hooks observed by main-app smart services (Live Activity, Find My, Low-Battery alerts)
+    var onStateChanged: (() -> Void)?
+    var onBatteryUpdated: ((N60Protocol.BatteryState) -> Void)?
+    var onDisconnected: (() -> Void)?
 
     private var centralManager: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -39,19 +49,21 @@ final class N60BLEManager: NSObject, ObservableObject {
 
     private var pendingCommand: N60Protocol.ModeState?
     private var readyContinuations: [CheckedContinuation<Bool, Never>] = []
+    private var rssiTimer: Timer?
+    private var hasReceivedInitialSnapshot = false
 
     private override init() {
         super.init()
         centralManager = CBCentralManager(delegate: self, queue: .main)
     }
 
-    private func appendLog(_ message: String) {
+    func appendLog(_ message: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         let entry = "[\(formatter.string(from: Date()))] \(message)"
         logs.insert(entry, at: 0)
-        if logs.count > 80 {
-            logs.removeLast(logs.count - 80)
+        if logs.count > 100 {
+            logs.removeLast(logs.count - 100)
         }
     }
 
@@ -67,7 +79,6 @@ final class N60BLEManager: NSObject, ObservableObject {
             return
         }
 
-        // 1. Check already-connected BLE peripherals exposing A001
         let connected = centralManager.retrieveConnectedPeripherals(withServices: [N60Protocol.serviceUUID])
         if let existing = connected.first {
             appendLog("Found connected A001 peripheral: \(existing.name ?? existing.identifier.uuidString)")
@@ -75,19 +86,16 @@ final class N60BLEManager: NSObject, ObservableObject {
             return
         }
 
-        // 2. Try saved peripheral UUID directly
         if let savedUUID = N60SharedState.shared.savedPeripheralUUID {
             let known = centralManager.retrievePeripherals(withIdentifiers: [savedUUID])
             if let existing = known.first {
                 appendLog("Reconnecting saved UUID: \(savedUUID.uuidString.prefix(8))...")
                 connect(to: existing)
-                // Also start a fallback scan in case peripheral needs advertisement discovery
                 startScan(clearCurrent: false)
                 return
             }
         }
 
-        // 3. Full BLE scan for QCY advertisements
         startScan(clearCurrent: true)
     }
 
@@ -117,6 +125,7 @@ final class N60BLEManager: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        stopRSSIPolling()
         centralManager.stopScan()
         if let p = peripheral {
             centralManager.cancelPeripheralConnection(p)
@@ -124,8 +133,10 @@ final class N60BLEManager: NSObject, ObservableObject {
         writeChar = nil
         notifyChar = nil
         batteryChar = nil
+        currentRSSI = nil
         connectionState = .disconnected
         N60SharedState.shared.isConnected = false
+        onStateChanged?()
     }
 
     private func connect(to target: CBPeripheral) {
@@ -136,9 +147,23 @@ final class N60BLEManager: NSObject, ObservableObject {
         centralManager.connect(target, options: nil)
     }
 
-    func setMode(_ mode: N60Protocol.ModeState) {
+    // MARK: - Mode Control
+
+    func setMode(_ mode: N60Protocol.ModeState, playSound: Bool = true) {
+        let modeChanged = (mode.mainMode != modeState.mainMode)
         modeState = mode
         N60SharedState.shared.modeState = mode
+
+        if mode != .transparencyVocal && isConversationMode {
+            isConversationMode = false
+            N60SharedState.shared.isConversationMode = false
+        }
+
+        if playSound && modeChanged {
+            N60SoundEngine.shared.playModeCue(for: mode.mainMode)
+        }
+
+        onStateChanged?()
 
         guard let p = peripheral, let w = writeChar, p.state == .connected else {
             pendingCommand = mode
@@ -149,6 +174,87 @@ final class N60BLEManager: NSObject, ObservableObject {
 
         let cmd = mode.commandData
         appendLog("TX 1001: \(N60Protocol.hexString(cmd)) (\(mode.displayTitle))")
+        p.writeValue(cmd, for: w, type: .withResponse)
+    }
+
+    /// One-tap Conversation / Coffee mode: pauses media + switches to Vocal Boost Transparency;
+    /// second tap restores previous mode + resumes media.
+    func toggleConversationMode() async -> Bool {
+        if isConversationMode {
+            let restore = N60SharedState.shared.modeBeforeConversation ?? .ancAdaptive
+            isConversationMode = false
+            N60SharedState.shared.isConversationMode = false
+            N60SharedState.shared.modeBeforeConversation = nil
+            let ok = await sendModeAsync(restore)
+            N60SoundEngine.shared.resumeOtherMediaAudio()
+            onStateChanged?()
+            return ok
+        } else {
+            N60SharedState.shared.modeBeforeConversation = modeState
+            isConversationMode = true
+            N60SharedState.shared.isConversationMode = true
+            N60SoundEngine.shared.pauseOtherMediaAudio()
+            let ok = await sendModeAsync(.transparencyVocal)
+            onStateChanged?()
+            return ok
+        }
+    }
+
+    // MARK: - Hardware Settings Commands (0x1D / 0x2C / 0x16)
+
+    func setPromptVolume(_ level: Int) {
+        let clamped = max(0, min(promptVolumeMax, level))
+        promptVolume = clamped
+        N60SharedState.shared.promptVolume = clamped
+
+        guard let p = peripheral, let w = writeChar, p.state == .connected else {
+            appendLog("Cannot write 0x1D: not connected")
+            return
+        }
+        let cmd = N60Protocol.setPromptVolumeCommand(clamped)
+        appendLog("TX 1001 (0x1D vol=\(clamped)): \(N60Protocol.hexString(cmd))")
+        p.writeValue(cmd, for: w, type: .withResponse)
+
+        // Read back after 220ms to verify exact firmware-accepted value
+        Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
+            let query = N60Protocol.queryPromptVolumeCommand()
+            self.appendLog("TX 1001 (query 0x1D): \(N60Protocol.hexString(query))")
+            p2.writeValue(query, for: w2, type: .withResponse)
+        }
+    }
+
+    func setWearDetection(_ enabled: Bool) {
+        wearDetectionEnabled = enabled
+        N60SharedState.shared.wearDetection = enabled
+
+        guard let p = peripheral, let w = writeChar, p.state == .connected else {
+            appendLog("Cannot write 0x2C: not connected")
+            return
+        }
+        let cmd = N60Protocol.setWearDetectionCommand(enabled: enabled)
+        appendLog("TX 1001 (0x2C wear=\(enabled)): \(N60Protocol.hexString(cmd))")
+        p.writeValue(cmd, for: w, type: .withResponse)
+
+        Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
+            p2.writeValue(N60Protocol.queryWearDetectionCommand(), for: w2, type: .withResponse)
+        }
+    }
+
+    func setChannelBalance(_ balance: Int) {
+        let clamped = max(0, min(100, balance))
+        channelBalance = clamped
+        N60SharedState.shared.channelBalance = clamped
+
+        guard let p = peripheral, let w = writeChar, p.state == .connected else {
+            appendLog("Cannot write 0x16: not connected")
+            return
+        }
+        let cmd = N60Protocol.setChannelBalanceCommand(clamped)
+        appendLog("TX 1001 (0x16 balance=\(clamped)): \(N60Protocol.hexString(cmd))")
         p.writeValue(cmd, for: w, type: .withResponse)
     }
 
@@ -163,9 +269,30 @@ final class N60BLEManager: NSObject, ObservableObject {
         if let n = notifyChar {
             p.readValue(for: n)
         }
+        p.readRSSI()
     }
 
-    /// Used by App Intents / Control Center / Siri to connect (if needed) and apply a mode cleanly.
+    // MARK: - Indoor RSSI Radar Polling
+
+    func startRSSIPolling() {
+        stopRSSIPolling()
+        peripheral?.readRSSI()
+        rssiTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self,
+                      let p = self.peripheral,
+                      p.state == .connected else { return }
+                p.readRSSI()
+            }
+        }
+    }
+
+    func stopRSSIPolling() {
+        rssiTimer?.invalidate()
+        rssiTimer = nil
+    }
+
+    /// Used by App Intents / Control Center / Live Activity / Siri to connect (if needed) and apply a mode cleanly.
     func sendModeAsync(_ mode: N60Protocol.ModeState, timeoutSeconds: Double = 6.0) async -> Bool {
         if let p = peripheral, p.state == .connected, writeChar != nil {
             setMode(mode)
@@ -211,6 +338,7 @@ extension N60BLEManager: CBCentralManagerDelegate {
                 connectionState = .bluetoothOff
                 N60SharedState.shared.isConnected = false
                 resolveReadyWaiters(false)
+                onStateChanged?()
             default:
                 connectionState = .disconnected
             }
@@ -240,6 +368,7 @@ extension N60BLEManager: CBCentralManagerDelegate {
 
         Task { @MainActor in
             appendLog("Discovered \(name.isEmpty ? "QCY BLE" : name) RSSI=\(RSSI)")
+            currentRSSI = RSSI.intValue
             if !name.isEmpty {
                 deviceName = name
                 N60SharedState.shared.deviceName = name
@@ -250,6 +379,7 @@ extension N60BLEManager: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            hasReceivedInitialSnapshot = false
             appendLog("Connected to \(peripheral.name ?? peripheral.identifier.uuidString)")
             N60SharedState.shared.savedPeripheralUUID = peripheral.identifier
             if let name = peripheral.name, !name.isEmpty {
@@ -266,18 +396,23 @@ extension N60BLEManager: CBCentralManagerDelegate {
             connectionState = .disconnected
             N60SharedState.shared.isConnected = false
             resolveReadyWaiters(false)
+            onStateChanged?()
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
             appendLog("Disconnected: \(error?.localizedDescription ?? "normal")")
+            stopRSSIPolling()
             writeChar = nil
             notifyChar = nil
             batteryChar = nil
+            currentRSSI = nil
             connectionState = .disconnected
             N60SharedState.shared.isConnected = false
             resolveReadyWaiters(false)
+            onDisconnected?()
+            onStateChanged?()
         }
     }
 }
@@ -327,6 +462,7 @@ extension N60BLEManager: CBPeripheralDelegate {
             if writeChar != nil {
                 connectionState = .connected
                 N60SharedState.shared.isConnected = true
+                peripheral.readRSSI()
                 appendLog("N60 GATT ready (1001/1002/0008)")
 
                 if let queued = pendingCommand {
@@ -334,6 +470,17 @@ extension N60BLEManager: CBPeripheralDelegate {
                     setMode(queued)
                 }
                 resolveReadyWaiters(true)
+                onStateChanged?()
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard error == nil else { return }
+        Task { @MainActor in
+            let val = RSSI.intValue
+            if val < 0 && val > -120 {
+                currentRSSI = val
             }
         }
     }
@@ -348,17 +495,38 @@ extension N60BLEManager: CBPeripheralDelegate {
                 if let parsed = N60Protocol.BatteryState.parse(from: data) {
                     batteryState = parsed
                     N60SharedState.shared.batteryState = parsed
+                    onBatteryUpdated?(parsed)
+                    onStateChanged?()
                 }
             case N60Protocol.notifyCharUUID:
                 appendLog("RX 1002: \(hex)")
                 let snapshot = N60Protocol.parseTLVResponse(data)
                 if let m = snapshot.mode {
+                    let previousMain = modeState.mainMode
                     modeState = m
                     N60SharedState.shared.modeState = m
+                    // Play custom cue when user switches mode via earbud stem long-press
+                    if hasReceivedInitialSnapshot && m.mainMode != previousMain {
+                        N60SoundEngine.shared.playModeCue(for: m.mainMode)
+                    }
                 }
                 if let wear = snapshot.wearDetection {
                     wearDetectionEnabled = wear
+                    N60SharedState.shared.wearDetection = wear
                 }
+                if let vol = snapshot.promptVolume {
+                    promptVolume = vol
+                    N60SharedState.shared.promptVolume = vol
+                }
+                if let maxVol = snapshot.promptVolumeMax, maxVol > 0 {
+                    promptVolumeMax = maxVol
+                }
+                if let bal = snapshot.channelBalance {
+                    channelBalance = bal
+                    N60SharedState.shared.channelBalance = bal
+                }
+                hasReceivedInitialSnapshot = true
+                onStateChanged?()
             default:
                 break
             }

@@ -11,7 +11,7 @@ enum N60Protocol {
     /// QCY BLE Manufacturer Company IDs (0x521C = 21020, 0x522C = 21036)
     static let qcyCompanyIDs: Set<UInt16> = [0x521C, 0x522C]
 
-    enum MainMode: UInt8, CaseIterable, Codable, Identifiable {
+    enum MainMode: UInt8, CaseIterable, Codable, Identifiable, Hashable {
         case anc = 0x01
         case normal = 0x02
         case transparency = 0x03
@@ -76,7 +76,7 @@ enum N60Protocol {
         }
     }
 
-    struct ModeState: Equatable, Codable {
+    struct ModeState: Equatable, Codable, Hashable {
         var mainMode: MainMode
         var scene: UInt8
         var level: UInt8
@@ -122,7 +122,7 @@ enum N60Protocol {
         }
     }
 
-    struct BatteryState: Equatable, Codable {
+    struct BatteryState: Equatable, Codable, Hashable {
         var left: Int?
         var right: Int?
         var caseLevel: Int?
@@ -138,14 +138,26 @@ enum N60Protocol {
                 caseLevel: (0...100).contains(c) ? c : nil
             )
         }
+
+        var lowestBud: Int? {
+            switch (left, right) {
+            case let (l?, r?): return min(l, r)
+            case let (l?, nil): return l
+            case let (nil, r?): return r
+            case (nil, nil): return nil
+            }
+        }
     }
 
     struct ParsedSnapshot {
         var mode: ModeState?
         var wearDetection: Bool?
         var promptVolume: Int?
+        var promptVolumeMax: Int?
         var channelBalance: Int?
     }
+
+    // MARK: - Verified Query Commands (Opcode 0xFE)
 
     static func queryANCCommand() -> Data {
         Data([0xFF, 0x03, 0xFE, 0x01, 0x17])
@@ -153,6 +165,34 @@ enum N60Protocol {
 
     static func queryWearDetectionCommand() -> Data {
         Data([0xFF, 0x03, 0xFE, 0x01, 0x2C])
+    }
+
+    static func queryPromptVolumeCommand() -> Data {
+        Data([0xFF, 0x03, 0xFE, 0x01, 0x1D])
+    }
+
+    static func queryChannelBalanceCommand() -> Data {
+        Data([0xFF, 0x03, 0xFE, 0x01, 0x16])
+    }
+
+    // MARK: - Verified Write Commands
+
+    /// Live-verified on N60: FF 04 1D 02 <vol> 00 (QCY App uses 04=较小, 06=中等, 08=较大; max=0x0F=15)
+    static func setPromptVolumeCommand(_ level: Int) -> Data {
+        let clamped = UInt8(max(0, min(15, level)))
+        return Data([0xFF, 0x04, 0x1D, 0x02, clamped, 0x00])
+    }
+
+    /// Wear detection TLV (snapshot: 2C 03 01 01 01)
+    static func setWearDetectionCommand(enabled: Bool) -> Data {
+        let v: UInt8 = enabled ? 0x01 : 0x00
+        return Data([0xFF, 0x05, 0x2C, 0x03, v, v, v])
+    }
+
+    /// Channel balance TLV (snapshot: 16 01 32 where 0x32 = 50 center, 0 = full left, 100 = full right)
+    static func setChannelBalanceCommand(_ balance: Int) -> Data {
+        let clamped = UInt8(max(0, min(100, balance)))
+        return Data([0xFF, 0x03, 0x16, 0x01, clamped])
     }
 
     static func parseTLVResponse(_ data: Data) -> ParsedSnapshot {
@@ -180,6 +220,9 @@ enum N60Protocol {
                 result.wearDetection = (payload[0] == 0x01)
             case 0x1D where payload.count >= 1:
                 result.promptVolume = Int(payload[0])
+                if payload.count >= 2 {
+                    result.promptVolumeMax = Int(payload[1])
+                }
             case 0x16 where payload.count >= 1:
                 result.channelBalance = Int(payload[0])
             default:

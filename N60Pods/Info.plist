@@ -23,7 +23,11 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>需要蓝牙权限以连接 QCY MeloBuds N60，切换降噪/通透模式并读取电量。</string>
+    <string>需要蓝牙权限以连接 QCY MeloBuds N60，切换降噪/通透模式、读取电量与信号强度。</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>用于在耳机断开连接时记录最后位置，方便在地图上查找耳机。</string>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
     <key>UIBackgroundModes</key>
     <array>
         <string>bluetooth-central</string>

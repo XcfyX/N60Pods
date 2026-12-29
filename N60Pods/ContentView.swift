@@ -1,37 +1,83 @@
 import SwiftUI
-import UIKit
 
 struct ContentView: View {
-    @EnvironmentObject private var ble: N60BLEManager
-    @State private var showDebugLogs = false
+    @EnvironmentObject var ble: N60BLEManager
+    @EnvironmentObject var smart: N60SmartFeatures
 
-    private let impact = UIImpactFeedbackGenerator(style: .medium)
+    var body: some View {
+        TabView {
+            N60HomeView()
+                .tabItem {
+                    Label("耳机", systemImage: "airpodspro")
+                }
+
+            FinderView()
+                .tabItem {
+                    Label("查找", systemImage: "location.viewfinder")
+                }
+
+            SettingsView()
+                .tabItem {
+                    Label("设置", systemImage: "slider.horizontal.3")
+                }
+        }
+    }
+}
+
+private struct N60HomeView: View {
+    @EnvironmentObject var ble: N60BLEManager
+    @EnvironmentObject var smart: N60SmartFeatures
+
+    @State private var selectedANCScene: N60Protocol.ANCScene = .adaptive
+    @State private var selectedANCLevel: Int = 2
+    @State private var selectedTransSub: N60Protocol.TransparencySubMode = .standard
+    @State private var selectedTransLevel: Int = 6
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: 18) {
                     headerCard
-                    batterySection
+                    batteryCard
+                    conversationModeCard
                     modeSwitcherCard
-                    detailControlsCard
-                    debugLogSection
+                    if ble.modeState.mainMode == .anc {
+                        ancDetailCard
+                    } else if ble.modeState.mainMode == .transparency {
+                        transparencyDetailCard
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("N60Pods")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        smart.toggleLiveActivity()
+                    } label: {
+                        Label(
+                            smart.isLiveActivityRunning ? "灵动岛运行中" : "开启灵动岛",
+                            systemImage: smart.isLiveActivityRunning ? "pill.fill" : "pill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(smart.isLiveActivityRunning ? .blue : .secondary)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        impact.impactOccurred()
                         ble.refreshStatus()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
+            }
+            .onChange(of: ble.modeState) { _, newValue in
+                syncLocalControls(from: newValue)
+            }
+            .onAppear {
+                syncLocalControls(from: ble.modeState)
             }
         }
     }
@@ -41,9 +87,9 @@ struct ContentView: View {
             ZStack {
                 Circle()
                     .fill(statusColor.opacity(0.16))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 54, height: 54)
                 Image(systemName: "airpodspro")
-                    .font(.title2)
+                    .font(.system(size: 25, weight: .semibold))
                     .foregroundStyle(statusColor)
             }
 
@@ -59,8 +105,8 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     if ble.connectionState == .connected {
                         Text("· \(ble.modeState.displayTitle)")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
                     }
                 }
             }
@@ -68,7 +114,6 @@ struct ContentView: View {
             Spacer()
 
             Button {
-                impact.impactOccurred()
                 if ble.connectionState == .connected {
                     ble.disconnect()
                 } else {
@@ -79,22 +124,82 @@ struct ContentView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(statusColor.opacity(0.15))
-                    .foregroundStyle(statusColor)
+                    .background(ble.connectionState == .connected ? Color(.secondarySystemFill) : Color.accentColor)
+                    .foregroundStyle(ble.connectionState == .connected ? Color.primary : Color.white)
                     .clipShape(Capsule())
             }
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private var batterySection: some View {
-        HStack(spacing: 12) {
-            BatteryRingCard(title: "左耳", symbol: "l.circle.fill", level: ble.batteryState.left)
-            BatteryRingCard(title: "右耳", symbol: "r.circle.fill", level: ble.batteryState.right)
-            BatteryRingCard(title: "充电仓", symbol: "case.fill", level: ble.batteryState.caseLevel)
+    private var batteryCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("实时电量")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let rssi = ble.currentRSSI {
+                    Label("\(rssi) dBm", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 14) {
+                BatteryRingView(title: "左耳", symbol: "l.circle.fill", level: ble.batteryState.left)
+                BatteryRingView(title: "右耳", symbol: "r.circle.fill", level: ble.batteryState.right)
+                BatteryRingView(title: "充电仓", symbol: "case.fill", level: ble.batteryState.caseLevel)
+            }
         }
+        .padding(18)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var conversationModeCard: some View {
+        Button {
+            Task {
+                _ = await ble.toggleConversationMode()
+            }
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(ble.isConversationMode ? Color.white.opacity(0.22) : Color.orange.opacity(0.16))
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(ble.isConversationMode ? .white : .orange)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ble.isConversationMode ? "对话模式已开启 · 点击恢复" : "一键对话 / 咖啡模式")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(ble.isConversationMode ? .white : .primary)
+                    Text(ble.isConversationMode ? "已暂停媒体并开启人声增强通透" : "暂停音乐 + 切人声增强通透，再按自动恢复降噪与播放")
+                        .font(.caption)
+                        .foregroundStyle(ble.isConversationMode ? .white.opacity(0.85) : .secondary)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer()
+
+                Image(systemName: ble.isConversationMode ? "checkmark.circle.fill" : "chevron.right")
+                    .font(.headline)
+                    .foregroundStyle(ble.isConversationMode ? .white : .secondary)
+            }
+            .padding(16)
+            .background(
+                ble.isConversationMode
+                    ? AnyShapeStyle(LinearGradient(colors: [.orange, .pink], startPoint: .leading, endPoint: .trailing))
+                    : AnyShapeStyle(Color(.secondarySystemGroupedBackground))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var modeSwitcherCard: some View {
@@ -104,186 +209,145 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 10) {
-                modePill(mode: .anc, target: .ancAdaptive)
-                modePill(mode: .normal, target: .normal)
-                modePill(mode: .transparency, target: .transparencyDefault)
+                ForEach([N60Protocol.MainMode.anc, .normal, .transparency], id: \.self) { mode in
+                    let isSelected = (ble.modeState.mainMode == mode)
+                    Button {
+                        switch mode {
+                        case .anc:
+                            let levelByte = UInt8(selectedANCScene.supportsStrength ? selectedANCLevel : 0)
+                            ble.setMode(.init(mainMode: .anc, scene: selectedANCScene.rawValue, level: levelByte))
+                        case .normal:
+                            ble.setMode(.normal)
+                        case .transparency:
+                            let lvl = UInt8(selectedTransSub == .standard ? selectedTransLevel : 0)
+                            ble.setMode(.init(mainMode: .transparency, scene: selectedTransSub.rawValue, level: lvl))
+                        }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Image(systemName: mode.symbolName)
+                                .font(.title2.weight(.semibold))
+                            Text(mode.title)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(isSelected ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
-        .padding(16)
+        .padding(18)
         .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func modePill(mode: N60Protocol.MainMode, target: N60Protocol.ModeState) -> some View {
-        let selected = ble.modeState.mainMode == mode
-        return Button {
-            impact.impactOccurred()
-            ble.setMode(target)
-        } label: {
-            VStack(spacing: 8) {
-                Image(systemName: mode.symbolName)
-                    .font(.title2)
-                Text(mode.title)
-                    .font(.subheadline.weight(.semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(selected ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
-            .foregroundStyle(selected ? .white : .primary)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
+    private var ancDetailCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("降噪场景")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
 
-    @ViewBuilder
-    private var detailControlsCard: some View {
-        if ble.modeState.mainMode == .anc {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("降噪场景")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 10)], spacing: 10) {
-                    ForEach(N60Protocol.ANCScene.allCases) { scene in
-                        let isSelected = ble.modeState.scene == scene.rawValue
-                        Button {
-                            impact.impactOccurred()
-                            let level: UInt8 = scene.supportsStrength ? min(2, ble.modeState.level) : 0x00
-                            ble.setMode(N60Protocol.ModeState(mainMode: .anc, scene: scene.rawValue, level: level))
-                        } label: {
-                            Text(scene.title)
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(isSelected ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
-                                .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 10)], spacing: 10) {
+                ForEach(N60Protocol.ANCScene.allCases) { scene in
+                    let isSelected = (selectedANCScene == scene)
+                    Button {
+                        selectedANCScene = scene
+                        let lvl = UInt8(scene.supportsStrength ? selectedANCLevel : 0)
+                        ble.setMode(.init(mainMode: .anc, scene: scene.rawValue, level: lvl))
+                    } label: {
+                        Text(scene.title)
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(isSelected ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
+                            .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                }
-
-                if let currentScene = N60Protocol.ANCScene(rawValue: ble.modeState.scene),
-                   currentScene.supportsStrength {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("降噪深度")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int(ble.modeState.level) + 1) / 3 档")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        Picker("降噪深度", selection: Binding(
-                            get: { Int(ble.modeState.level) },
-                            set: { newVal in
-                                impact.impactOccurred()
-                                ble.setMode(N60Protocol.ModeState(
-                                    mainMode: .anc,
-                                    scene: currentScene.rawValue,
-                                    level: UInt8(max(0, min(2, newVal)))
-                                ))
-                            }
-                        )) {
-                            Text("轻度 (1档)").tag(0)
-                            Text("均衡 (2档)").tag(1)
-                            Text("深度 (3档)").tag(2)
-                        }
-                        .pickerStyle(.segmented)
-                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        } else if ble.modeState.mainMode == .transparency {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("通透选项")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
 
-                HStack(spacing: 10) {
-                    ForEach(N60Protocol.TransparencySubMode.allCases) { sub in
-                        let isSelected = ble.modeState.scene == sub.rawValue
-                        Button {
-                            impact.impactOccurred()
-                            let level: UInt8 = (sub == .standard) ? max(1, min(6, ble.modeState.level == 0 ? 6 : ble.modeState.level)) : 0x00
-                            ble.setMode(N60Protocol.ModeState(mainMode: .transparency, scene: sub.rawValue, level: level))
-                        } label: {
-                            Text(sub.title)
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(isSelected ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
-                                .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                if ble.modeState.scene == N60Protocol.TransparencySubMode.standard.rawValue {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("环境声通透等级")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(max(1, min(6, Int(ble.modeState.level)))) / 6 档")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(max(1, min(6, Int(ble.modeState.level)))) },
-                                set: { newVal in
-                                    let lvl = UInt8(Int(newVal.rounded()))
-                                    if lvl != ble.modeState.level {
-                                        impact.impactOccurred()
-                                        ble.setMode(N60Protocol.ModeState(
-                                            mainMode: .transparency,
-                                            scene: N60Protocol.TransparencySubMode.standard.rawValue,
-                                            level: lvl
-                                        ))
-                                    }
-                                }
-                            ),
-                            in: 1...6,
-                            step: 1
-                        )
-                    }
-                }
-            }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-    }
-
-    private var debugLogSection: some View {
-        DisclosureGroup("BLE 通信日志 (\(ble.logs.count))", isExpanded: $showDebugLogs) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(ble.logs.prefix(25).enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(.caption2, design: .monospaced))
+            if selectedANCScene.supportsStrength {
+                Divider()
+                HStack {
+                    Text("降噪深度")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer()
+                    Picker("深度", selection: $selectedANCLevel) {
+                        Text("1 档").tag(0)
+                        Text("2 档").tag(1)
+                        Text("3 档").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 190)
+                    .onChange(of: selectedANCLevel) { _, newLvl in
+                        ble.setMode(.init(mainMode: .anc, scene: selectedANCScene.rawValue, level: UInt8(newLvl)))
+                    }
                 }
             }
-            .padding(.top, 8)
         }
-        .padding(16)
+        .padding(18)
         .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var transparencyDetailCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("通透细调")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Picker("通透模式", selection: $selectedTransSub) {
+                ForEach(N60Protocol.TransparencySubMode.allCases) { sub in
+                    Text(sub.title).tag(sub)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: selectedTransSub) { _, newSub in
+                let lvl = UInt8(newSub == .standard ? selectedTransLevel : 0)
+                ble.setMode(.init(mainMode: .transparency, scene: newSub.rawValue, level: lvl))
+            }
+
+            if selectedTransSub == .standard {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("通透等级")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(selectedTransLevel) / 6")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(selectedTransLevel) },
+                            set: { selectedTransLevel = Int($0.rounded()) }
+                        ),
+                        in: 1...6,
+                        step: 1
+                    ) { editing in
+                        if !editing {
+                            ble.setMode(.init(
+                                mainMode: .transparency,
+                                scene: N60Protocol.TransparencySubMode.standard.rawValue,
+                                level: UInt8(selectedTransLevel)
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private var statusColor: Color {
@@ -293,46 +357,65 @@ struct ContentView: View {
         case .disconnected, .bluetoothOff: return .secondary
         }
     }
+
+    private func syncLocalControls(from state: N60Protocol.ModeState) {
+        if state.mainMode == .anc, let scene = N60Protocol.ANCScene(rawValue: state.scene) {
+            selectedANCScene = scene
+            if scene.supportsStrength {
+                selectedANCLevel = max(0, min(2, Int(state.level)))
+            }
+        } else if state.mainMode == .transparency {
+            if let sub = N60Protocol.TransparencySubMode(rawValue: state.scene) {
+                selectedTransSub = sub
+                if sub == .standard {
+                    selectedTransLevel = max(1, min(6, Int(state.level)))
+                }
+            }
+        }
+    }
 }
 
-private struct BatteryRingCard: View {
+struct BatteryRingView: View {
     let title: String
     let symbol: String
     let level: Int?
 
-    var body: some View {
-        VStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .stroke(Color(.tertiarySystemFill), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: CGFloat(level ?? 0) / 100.0)
-                    .stroke(ringColor, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(level.map { "\($0)%" } ?? "--")
-                    .font(.system(.subheadline, design: .rounded).weight(.bold))
-            }
-            .frame(width: 58, height: 58)
-
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    private var progress: CGFloat {
+        CGFloat(max(0, min(100, level ?? 0))) / 100.0
     }
 
     private var ringColor: Color {
-        guard let l = level else { return .secondary }
-        if l <= 20 { return .red }
-        if l <= 40 { return .orange }
+        guard let lvl = level else { return .secondary.opacity(0.35) }
+        if lvl <= 20 { return .red }
+        if lvl <= 40 { return .orange }
         return .green
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .stroke(Color.secondary.opacity(0.18), lineWidth: 7)
+                Circle()
+                    .trim(from: 0, to: progress)
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.35), value: progress)
+
+                VStack(spacing: 2) {
+                    Image(systemName: symbol)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(level.map { "\($0)%" } ?? "--")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                }
+            }
+            .frame(width: 78, height: 78)
+
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 }

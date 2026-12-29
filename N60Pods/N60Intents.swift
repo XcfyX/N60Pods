@@ -85,6 +85,23 @@ struct SetN60ModeIntent: AppIntent {
     }
 }
 
+struct ToggleConversationModeIntent: AppIntent {
+    static var title: LocalizedStringResource = "开关 N60 对话模式"
+    static var description = IntentDescription("一键暂停媒体并切换人声增强通透；再次点击自动恢复原降噪模式与播放。")
+    static var openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let ok = await N60BLEManager.shared.toggleConversationMode()
+        let active = N60BLEManager.shared.isConversationMode
+        if ok {
+            return .result(dialog: active ? "已开启对话模式（人声增强通透）" : "已退出对话模式并恢复降噪")
+        } else {
+            return .result(dialog: "未连接到 QCY N60，请确认耳机已连接")
+        }
+    }
+}
+
 struct GetN60BatteryIntent: AppIntent {
     static var title: LocalizedStringResource = "查询 N60 电量"
     static var description = IntentDescription("读取 QCY N60 左耳、右耳与充电仓电量。")
