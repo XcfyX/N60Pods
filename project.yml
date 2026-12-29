@@ -12,6 +12,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "2"
+    GENERATE_INFOPLIST_FILE: NO
 
 targets:
   N60Pods:
@@ -21,8 +22,6 @@ targets:
     sources:
       - path: N60Pods
       - path: Shared
-    info:
-      path: N60Pods/Info.plist
     entitlements:
       path: N60Pods/N60Pods.entitlements
     settings:
@@ -45,8 +44,6 @@ targets:
       - path: Shared
       - path: N60Pods/N60BLEManager.swift
       - path: N60Pods/N60Intents.swift
-    info:
-      path: N60PodsWidget/Info.plist
     entitlements:
       path: N60PodsWidget/N60PodsWidget.entitlements
     settings:
