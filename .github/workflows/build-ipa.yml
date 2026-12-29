@@ -1,0 +1,49 @@
+name: Build N60Pods IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned N60Pods.app
+        run: |
+          xcodebuild \
+            -project N60Pods.xcodeproj \
+            -scheme N60Pods \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/N60Pods.app Payload/
+          zip -qry N60Pods.ipa Payload
+          ls -lh N60Pods.ipa
+
+      - name: Upload N60Pods.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: N60Pods-ipa
+          path: N60Pods.ipa

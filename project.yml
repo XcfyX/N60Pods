@@ -1,0 +1,57 @@
+name: N60Pods
+options:
+  bundleIdPrefix: com.n60pods
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  N60Pods:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: N60Pods
+      - path: Shared
+    info:
+      path: N60Pods/Info.plist
+    entitlements:
+      path: N60Pods/N60Pods.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.n60pods.app
+        INFOPLIST_FILE: N60Pods/Info.plist
+        CODE_SIGN_ENTITLEMENTS: N60Pods/N60Pods.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - target: N60PodsWidget
+        embed: true
+
+  N60PodsWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: N60PodsWidget
+      - path: Shared
+      - path: N60Pods/N60BLEManager.swift
+      - path: N60Pods/N60Intents.swift
+    info:
+      path: N60PodsWidget/Info.plist
+    entitlements:
+      path: N60PodsWidget/N60PodsWidget.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.n60pods.app.widget
+        INFOPLIST_FILE: N60PodsWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: N60PodsWidget/N60PodsWidget.entitlements
+        SKIP_INSTALL: YES
