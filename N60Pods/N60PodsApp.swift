@@ -20,6 +20,25 @@ struct N60PodsApp: App {
                     ble.startAutoConnect()
                     smart.syncLiveActivityStatus()
                 }
+                .onOpenURL { url in
+                    handleDeepLink(url)
+                }
+        }
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme == "n60pods", url.host == "mode" else { return }
+        switch url.lastPathComponent {
+        case "anc":
+            ble.setMode(.ancAdaptive)
+        case "transparency":
+            ble.setMode(.transparencyDefault)
+        case "normal":
+            ble.setMode(.normal)
+        case "conversation":
+            Task { _ = await ble.toggleConversationMode() }
+        default:
+            break
         }
     }
 }

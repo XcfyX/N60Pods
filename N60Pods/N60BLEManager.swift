@@ -175,6 +175,14 @@ final class N60BLEManager: NSObject, ObservableObject {
         let cmd = mode.commandData
         appendLog("TX 1001: \(N60Protocol.hexString(cmd)) (\(mode.displayTitle))")
         p.writeValue(cmd, for: w, type: .withResponse)
+
+        // Read back 0x17 after 300ms to confirm the firmware actually applied the mode
+        Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
+            let query = N60Protocol.queryANCCommand()
+            p2.writeValue(query, for: w2, type: .withResponse)
+        }
     }
 
     /// One-tap Conversation / Coffee mode: pauses media + switches to Vocal Boost Transparency;
@@ -215,9 +223,9 @@ final class N60BLEManager: NSObject, ObservableObject {
         appendLog("TX 1001 (0x1D vol=\(clamped)): \(N60Protocol.hexString(cmd))")
         p.writeValue(cmd, for: w, type: .withResponse)
 
-        // Read back after 220ms to verify exact firmware-accepted value
+        // Read back after 350ms to verify exact firmware-accepted value
         Task {
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
             let query = N60Protocol.queryPromptVolumeCommand()
             self.appendLog("TX 1001 (query 0x1D): \(N60Protocol.hexString(query))")
@@ -471,6 +479,16 @@ extension N60BLEManager: CBPeripheralDelegate {
                 }
                 resolveReadyWaiters(true)
                 onStateChanged?()
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            if let error = error {
+                appendLog("ERR write \(characteristic.uuid.uuidString.prefix(8)): \(error.localizedDescription)")
+            } else {
+                appendLog("ACK write \(characteristic.uuid.uuidString.prefix(8)) OK")
             }
         }
     }

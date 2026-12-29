@@ -1,124 +1,143 @@
 import ActivityKit
 import WidgetKit
 import SwiftUI
-import AppIntents
 
 struct N60LiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: N60LiveActivityAttributes.self) { context in
-            // Lock Screen / Banner Live Activity
+            // Lock Screen / Notification Center persistent banner ("大长条持续通知")
             VStack(spacing: 12) {
-                HStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: context.state.mode.mainMode.symbolName)
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(accentColor(for: context.state).opacity(0.18))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: context.state.isConversationMode ? "cup.and.saucer.fill" : context.state.mode.mainMode.symbolName)
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(accentColor(for: context.state))
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(context.attributes.deviceName)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(statusSubtitle(for: context.state))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Text(context.state.isConversationMode ? "对话模式" : context.state.mode.displayTitle)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(accentColor(for: context.state).opacity(0.2))
-                        .foregroundStyle(accentColor(for: context.state))
-                        .clipShape(Capsule())
-                }
 
-                HStack(spacing: 10) {
-                    batteryPill(label: "L", value: context.state.leftBattery)
-                    batteryPill(label: "R", value: context.state.rightBattery)
-                    batteryPill(label: "仓", value: context.state.caseBattery)
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        compactBatteryBadge(label: "L", value: context.state.leftBattery)
+                        compactBatteryBadge(label: "R", value: context.state.rightBattery)
+                        compactBatteryBadge(label: "仓", value: context.state.caseBattery)
+                    }
                 }
 
                 HStack(spacing: 8) {
-                    modeButton(
+                    linkButton(
                         title: "降噪",
                         symbol: "ear.badge.waveform",
                         active: !context.state.isConversationMode && context.state.mode.mainMode == .anc,
-                        intent: SetN60ModeIntent(preset: .ancAdaptive)
+                        activeColor: .blue,
+                        url: "n60pods://mode/anc"
                     )
-                    modeButton(
+                    linkButton(
                         title: "通透",
                         symbol: "waveform.and.person.filled",
                         active: !context.state.isConversationMode && context.state.mode.mainMode == .transparency,
-                        intent: SetN60ModeIntent(preset: .transparency)
+                        activeColor: .cyan,
+                        url: "n60pods://mode/transparency"
                     )
-                    modeButton(
+                    linkButton(
                         title: "正常",
                         symbol: "airpodspro",
                         active: !context.state.isConversationMode && context.state.mode.mainMode == .normal,
-                        intent: SetN60ModeIntent(preset: .normal)
+                        activeColor: .gray,
+                        url: "n60pods://mode/normal"
                     )
-                    modeButton(
+                    linkButton(
                         title: "对话",
                         symbol: "cup.and.saucer.fill",
                         active: context.state.isConversationMode,
-                        intent: ToggleConversationModeIntent()
+                        activeColor: .orange,
+                        url: "n60pods://mode/conversation"
                     )
                 }
             }
-            .padding(14)
-            .activityBackgroundTint(Color.black.opacity(0.82))
-            .activitySystemActionForegroundColor(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 5) {
-                        Image(systemName: context.state.mode.mainMode.symbolName)
+                    HStack(spacing: 6) {
+                        Image(systemName: context.state.isConversationMode ? "cup.and.saucer.fill" : context.state.mode.mainMode.symbolName)
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(accentColor(for: context.state))
                         Text(context.state.isConversationMode ? "对话" : context.state.mode.mainMode.title)
-                            .font(.caption.weight(.bold))
+                            .font(.subheadline.weight(.semibold))
                     }
+                    .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    HStack(spacing: 6) {
-                        Text("L \(context.state.leftBattery.map { "\($0)%" } ?? "--")")
-                        Text("R \(context.state.rightBattery.map { "\($0)%" } ?? "--")")
+                    HStack(spacing: 8) {
+                        Text("L \(formatPct(context.state.leftBattery))")
+                        Text("R \(formatPct(context.state.rightBattery))")
+                        Text("仓 \(formatPct(context.state.caseBattery))")
                     }
-                    .font(.caption2.monospacedDigit())
+                    .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 8) {
-                        modeButton(
+                        linkButton(
                             title: "降噪",
                             symbol: "ear.badge.waveform",
                             active: !context.state.isConversationMode && context.state.mode.mainMode == .anc,
-                            intent: SetN60ModeIntent(preset: .ancAdaptive)
+                            activeColor: .blue,
+                            url: "n60pods://mode/anc"
                         )
-                        modeButton(
+                        linkButton(
                             title: "通透",
                             symbol: "waveform.and.person.filled",
                             active: !context.state.isConversationMode && context.state.mode.mainMode == .transparency,
-                            intent: SetN60ModeIntent(preset: .transparency)
+                            activeColor: .cyan,
+                            url: "n60pods://mode/transparency"
                         )
-                        modeButton(
+                        linkButton(
                             title: "正常",
                             symbol: "airpodspro",
                             active: !context.state.isConversationMode && context.state.mode.mainMode == .normal,
-                            intent: SetN60ModeIntent(preset: .normal)
+                            activeColor: .gray,
+                            url: "n60pods://mode/normal"
                         )
-                        modeButton(
+                        linkButton(
                             title: "对话",
                             symbol: "cup.and.saucer.fill",
                             active: context.state.isConversationMode,
-                            intent: ToggleConversationModeIntent()
+                            activeColor: .orange,
+                            url: "n60pods://mode/conversation"
                         )
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 6)
                 }
             } compactLeading: {
                 Image(systemName: context.state.isConversationMode ? "cup.and.saucer.fill" : context.state.mode.mainMode.symbolName)
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(accentColor(for: context.state))
             } compactTrailing: {
-                Text(context.state.lowestBud.map { "\($0)%" } ?? "--")
+                Text(formatPct(context.state.lowestBud))
                     .font(.caption2.weight(.bold).monospacedDigit())
                     .foregroundStyle((context.state.lowestBud ?? 100) <= 20 ? .red : .green)
             } minimal: {
-                Image(systemName: context.state.mode.mainMode.symbolName)
+                Image(systemName: context.state.isConversationMode ? "cup.and.saucer.fill" : context.state.mode.mainMode.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentColor(for: context.state))
             }
+            .keylineTint(accentColor(for: context.state))
         }
     }
 
@@ -131,35 +150,39 @@ struct N60LiveActivityWidget: Widget {
         }
     }
 
-    private func batteryPill(label: String, value: Int?) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value.map { "\($0)%" } ?? "--")
-                .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle((value ?? 100) <= 20 ? .red : .white)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.1))
-        .clipShape(Capsule())
+    private func statusSubtitle(for state: N60LiveActivityAttributes.ContentState) -> String {
+        if !state.isConnected { return "未连接" }
+        return state.isConversationMode ? "对话模式 · 人声增强" : "已连接 · \(state.mode.displayTitle)"
     }
 
-    private func modeButton<I: AppIntent>(title: String, symbol: String, active: Bool, intent: I) -> some View {
-        Button(intent: intent) {
-            VStack(spacing: 3) {
+    private func formatPct(_ value: Int?) -> String {
+        value.map { "\($0)%" } ?? "--"
+    }
+
+    private func compactBatteryBadge(label: String, value: Int?) -> some View {
+        VStack(spacing: 1) {
+            Text(formatPct(value))
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle((value ?? 100) <= 20 ? .red : .primary)
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func linkButton(title: String, symbol: String, active: Bool, activeColor: Color, url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(active ? Color.accentColor : Color.white.opacity(0.12))
-            .foregroundStyle(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.vertical, 8)
+            .background(active ? activeColor : Color.secondary.opacity(0.18))
+            .foregroundStyle(active ? .white : .primary)
+            .clipShape(Capsule())
         }
-        .buttonStyle(.plain)
     }
 }
