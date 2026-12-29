@@ -17,7 +17,7 @@ final class N60BLEManager: NSObject, ObservableObject {
             switch self {
             case .bluetoothOff: return "蓝牙未开启"
             case .disconnected: return "未连接"
-            case .scanning: return "正在扫描 QCY N60..."
+            case .scanning: return "正在查找耳机..."
             case .connecting: return "正在连接..."
             case .connected: return "已连接"
             }
@@ -32,11 +32,13 @@ final class N60BLEManager: NSObject, ObservableObject {
     @Published var promptVolume: Int = N60SharedState.shared.promptVolume
     @Published var promptVolumeMax: Int = 15
     @Published var channelBalance: Int = N60SharedState.shared.channelBalance
+    @Published var gameModeEnabled: Bool = false
+    @Published var sleepModeEnabled: Bool = false
     @Published var isConversationMode: Bool = N60SharedState.shared.isConversationMode
     @Published var currentRSSI: Int?
+    @Published var writeModeDescription: String = "自动"
     @Published var logs: [String] = []
 
-    /// Hooks observed by main-app smart services (Live Activity, Find My, Low-Battery alerts)
     var onStateChanged: (() -> Void)?
     var onBatteryUpdated: ((N60Protocol.BatteryState) -> Void)?
     var onDisconnected: (() -> Void)?
@@ -46,6 +48,13 @@ final class N60BLEManager: NSObject, ObservableObject {
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
     private var batteryChar: CBCharacteristic?
+    private var keyMapChar: CBCharacteristic?
+
+    /// Dynamically chosen based on CBCharacteristicProperties and fallback on writeNotPermitted
+    private var preferredWriteType: CBCharacteristicWriteType = .withoutResponse
+    private var lastWrittenCommand: Data?
+    private var lastModeCommandSentAt: Date = .distantPast
+    private var lastModeCommandTarget: N60Protocol.ModeState?
 
     private var pendingCommand: N60Protocol.ModeState?
     private var readyContinuations: [CheckedContinuation<Bool, Never>] = []
@@ -62,8 +71,8 @@ final class N60BLEManager: NSObject, ObservableObject {
         formatter.dateFormat = "HH:mm:ss"
         let entry = "[\(formatter.string(from: Date()))] \(message)"
         logs.insert(entry, at: 0)
-        if logs.count > 100 {
-            logs.removeLast(logs.count - 100)
+        if logs.count > 120 {
+            logs.removeLast(logs.count - 120)
         }
     }
 
@@ -81,7 +90,7 @@ final class N60BLEManager: NSObject, ObservableObject {
 
         let connected = centralManager.retrieveConnectedPeripherals(withServices: [N60Protocol.serviceUUID])
         if let existing = connected.first {
-            appendLog("Found connected A001 peripheral: \(existing.name ?? existing.identifier.uuidString)")
+            appendLog("Found connected A001: \(existing.name ?? existing.identifier.uuidString)")
             connect(to: existing)
             return
         }
@@ -118,7 +127,7 @@ final class N60BLEManager: NSObject, ObservableObject {
             if self.connectionState == .scanning {
                 self.centralManager.stopScan()
                 self.connectionState = .disconnected
-                self.appendLog("Scan timeout. Open case or ensure iPhone Bluetooth is connected.")
+                self.appendLog("Scan timeout. Open case or ensure Bluetooth is connected.")
                 self.resolveReadyWaiters(false)
             }
         }
@@ -133,6 +142,7 @@ final class N60BLEManager: NSObject, ObservableObject {
         writeChar = nil
         notifyChar = nil
         batteryChar = nil
+        keyMapChar = nil
         currentRSSI = nil
         connectionState = .disconnected
         N60SharedState.shared.isConnected = false
@@ -147,12 +157,27 @@ final class N60BLEManager: NSObject, ObservableObject {
         centralManager.connect(target, options: nil)
     }
 
+    // MARK: - Smart Characteristic Write Helper
+
+    private func writePacket(_ data: Data, label: String) {
+        guard let p = peripheral, let w = writeChar, p.state == .connected else {
+            appendLog("Skip TX (\(label)): not connected")
+            return
+        }
+        lastWrittenCommand = data
+        let typeLabel = (preferredWriteType == .withoutResponse) ? "WNR" : "WR"
+        appendLog("TX 1001 [\(typeLabel)]: \(N60Protocol.hexString(data)) (\(label))")
+        p.writeValue(data, for: w, type: preferredWriteType)
+    }
+
     // MARK: - Mode Control
 
     func setMode(_ mode: N60Protocol.ModeState, playSound: Bool = true) {
         let modeChanged = (mode.mainMode != modeState.mainMode)
         modeState = mode
         N60SharedState.shared.modeState = mode
+        lastModeCommandSentAt = Date()
+        lastModeCommandTarget = mode
 
         if mode != .transparencyVocal && isConversationMode {
             isConversationMode = false
@@ -165,28 +190,22 @@ final class N60BLEManager: NSObject, ObservableObject {
 
         onStateChanged?()
 
-        guard let p = peripheral, let w = writeChar, p.state == .connected else {
+        guard let p = peripheral, writeChar != nil, p.state == .connected else {
             pendingCommand = mode
-            appendLog("Not connected yet; queuing mode \(mode.displayTitle) and reconnecting...")
+            appendLog("Queuing mode \(mode.displayTitle) until connected...")
             startAutoConnect()
             return
         }
 
-        let cmd = mode.commandData
-        appendLog("TX 1001: \(N60Protocol.hexString(cmd)) (\(mode.displayTitle))")
-        p.writeValue(cmd, for: w, type: .withResponse)
+        writePacket(mode.commandData, label: mode.displayTitle)
 
-        // Read back 0x17 after 300ms to confirm the firmware actually applied the mode
+        // Read back 0x17 after 350ms to confirm hardware state
         Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
-            let query = N60Protocol.queryANCCommand()
-            p2.writeValue(query, for: w2, type: .withResponse)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self.writePacket(N60Protocol.queryANCCommand(), label: "query 0x17")
         }
     }
 
-    /// One-tap Conversation / Coffee mode: pauses media + switches to Vocal Boost Transparency;
-    /// second tap restores previous mode + resumes media.
     func toggleConversationMode() async -> Bool {
         if isConversationMode {
             let restore = N60SharedState.shared.modeBeforeConversation ?? .ancAdaptive
@@ -208,47 +227,28 @@ final class N60BLEManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Hardware Settings Commands (0x1D / 0x2C / 0x16)
+    // MARK: - Hardware Settings Commands
 
     func setPromptVolume(_ level: Int) {
         let clamped = max(0, min(promptVolumeMax, level))
         promptVolume = clamped
         N60SharedState.shared.promptVolume = clamped
+        writePacket(N60Protocol.setPromptVolumeCommand(clamped), label: "0x1D vol=\(clamped)")
 
-        guard let p = peripheral, let w = writeChar, p.state == .connected else {
-            appendLog("Cannot write 0x1D: not connected")
-            return
-        }
-        let cmd = N60Protocol.setPromptVolumeCommand(clamped)
-        appendLog("TX 1001 (0x1D vol=\(clamped)): \(N60Protocol.hexString(cmd))")
-        p.writeValue(cmd, for: w, type: .withResponse)
-
-        // Read back after 350ms to verify exact firmware-accepted value
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
-            let query = N60Protocol.queryPromptVolumeCommand()
-            self.appendLog("TX 1001 (query 0x1D): \(N60Protocol.hexString(query))")
-            p2.writeValue(query, for: w2, type: .withResponse)
+            self.writePacket(N60Protocol.queryPromptVolumeCommand(), label: "query 0x1D")
         }
     }
 
     func setWearDetection(_ enabled: Bool) {
         wearDetectionEnabled = enabled
         N60SharedState.shared.wearDetection = enabled
-
-        guard let p = peripheral, let w = writeChar, p.state == .connected else {
-            appendLog("Cannot write 0x2C: not connected")
-            return
-        }
-        let cmd = N60Protocol.setWearDetectionCommand(enabled: enabled)
-        appendLog("TX 1001 (0x2C wear=\(enabled)): \(N60Protocol.hexString(cmd))")
-        p.writeValue(cmd, for: w, type: .withResponse)
+        writePacket(N60Protocol.setWearDetectionCommand(enabled: enabled), label: "0x2C wear=\(enabled)")
 
         Task {
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard let p2 = self.peripheral, let w2 = self.writeChar, p2.state == .connected else { return }
-            p2.writeValue(N60Protocol.queryWearDetectionCommand(), for: w2, type: .withResponse)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            self.writePacket(N60Protocol.queryWearDetectionCommand(), label: "query 0x2C")
         }
     }
 
@@ -256,14 +256,17 @@ final class N60BLEManager: NSObject, ObservableObject {
         let clamped = max(0, min(100, balance))
         channelBalance = clamped
         N60SharedState.shared.channelBalance = clamped
+        writePacket(N60Protocol.setChannelBalanceCommand(clamped), label: "0x16 bal=\(clamped)")
+    }
 
-        guard let p = peripheral, let w = writeChar, p.state == .connected else {
-            appendLog("Cannot write 0x16: not connected")
-            return
-        }
-        let cmd = N60Protocol.setChannelBalanceCommand(clamped)
-        appendLog("TX 1001 (0x16 balance=\(clamped)): \(N60Protocol.hexString(cmd))")
-        p.writeValue(cmd, for: w, type: .withResponse)
+    func setGameMode(_ enabled: Bool) {
+        gameModeEnabled = enabled
+        writePacket(N60Protocol.setGameModeCommand(enabled: enabled), label: "0x09 game=\(enabled)")
+    }
+
+    func setSleepMode(_ enabled: Bool) {
+        sleepModeEnabled = enabled
+        writePacket(N60Protocol.setSleepModeCommand(enabled: enabled), label: "0x10 sleep=\(enabled)")
     }
 
     func refreshStatus() {
@@ -271,12 +274,8 @@ final class N60BLEManager: NSObject, ObservableObject {
             startAutoConnect()
             return
         }
-        if let b = batteryChar {
-            p.readValue(for: b)
-        }
-        if let n = notifyChar {
-            p.readValue(for: n)
-        }
+        if let b = batteryChar { p.readValue(for: b) }
+        if let n = notifyChar { p.readValue(for: n) }
         p.readRSSI()
     }
 
@@ -300,7 +299,6 @@ final class N60BLEManager: NSObject, ObservableObject {
         rssiTimer = nil
     }
 
-    /// Used by App Intents / Control Center / Live Activity / Siri to connect (if needed) and apply a mode cleanly.
     func sendModeAsync(_ mode: N60Protocol.ModeState, timeoutSeconds: Double = 6.0) async -> Bool {
         if let p = peripheral, p.state == .connected, writeChar != nil {
             setMode(mode)
@@ -332,6 +330,16 @@ final class N60BLEManager: NSObject, ObservableObject {
         for c in waiters {
             c.resume(returning: success)
         }
+    }
+
+    private func describeProperties(_ props: CBCharacteristicProperties) -> String {
+        var list: [String] = []
+        if props.contains(.read) { list.append("R") }
+        if props.contains(.write) { list.append("W") }
+        if props.contains(.writeWithoutResponse) { list.append("WNR") }
+        if props.contains(.notify) { list.append("N") }
+        if props.contains(.indicate) { list.append("I") }
+        return list.joined(separator: ",")
     }
 }
 
@@ -378,8 +386,8 @@ extension N60BLEManager: CBCentralManagerDelegate {
             appendLog("Discovered \(name.isEmpty ? "QCY BLE" : name) RSSI=\(RSSI)")
             currentRSSI = RSSI.intValue
             if !name.isEmpty {
-                deviceName = name
-                N60SharedState.shared.deviceName = name
+                deviceName = name.replacingOccurrences(of: "-APP", with: "")
+                N60SharedState.shared.deviceName = deviceName
             }
             connect(to: peripheral)
         }
@@ -391,8 +399,8 @@ extension N60BLEManager: CBCentralManagerDelegate {
             appendLog("Connected to \(peripheral.name ?? peripheral.identifier.uuidString)")
             N60SharedState.shared.savedPeripheralUUID = peripheral.identifier
             if let name = peripheral.name, !name.isEmpty {
-                deviceName = name
-                N60SharedState.shared.deviceName = name
+                deviceName = name.replacingOccurrences(of: "-APP", with: "")
+                N60SharedState.shared.deviceName = deviceName
             }
             peripheral.discoverServices([N60Protocol.serviceUUID])
         }
@@ -415,6 +423,7 @@ extension N60BLEManager: CBCentralManagerDelegate {
             writeChar = nil
             notifyChar = nil
             batteryChar = nil
+            keyMapChar = nil
             currentRSSI = nil
             connectionState = .disconnected
             N60SharedState.shared.isConnected = false
@@ -434,11 +443,8 @@ extension N60BLEManager: CBPeripheralDelegate {
             }
             guard let services = peripheral.services else { return }
             for service in services where service.uuid == N60Protocol.serviceUUID {
-                appendLog("Found service A001, discovering characteristics...")
-                peripheral.discoverCharacteristics(
-                    [N60Protocol.writeCharUUID, N60Protocol.notifyCharUUID, N60Protocol.batteryCharUUID],
-                    for: service
-                )
+                appendLog("Found service A001, discovering all characteristics...")
+                peripheral.discoverCharacteristics(nil, for: service)
             }
         }
     }
@@ -446,14 +452,24 @@ extension N60BLEManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         Task { @MainActor in
             if let error = error {
-                appendLog("Characteristic discovery error: \(error.localizedDescription)")
+                appendLog("Char discovery error: \(error.localizedDescription)")
                 return
             }
             guard let chars = service.characteristics else { return }
             for c in chars {
+                let shortUUID = c.uuid.uuidString
+                appendLog("Char \(shortUUID) props=[\(describeProperties(c.properties))]")
+
                 switch c.uuid {
                 case N60Protocol.writeCharUUID:
                     writeChar = c
+                    if c.properties.contains(.writeWithoutResponse) {
+                        preferredWriteType = .withoutResponse
+                        writeModeDescription = "无应答直写 (WNR)"
+                    } else if c.properties.contains(.write) {
+                        preferredWriteType = .withResponse
+                        writeModeDescription = "带应答写入 (WR)"
+                    }
                 case N60Protocol.notifyCharUUID:
                     notifyChar = c
                     peripheral.setNotifyValue(true, for: c)
@@ -462,6 +478,11 @@ extension N60BLEManager: CBPeripheralDelegate {
                     batteryChar = c
                     peripheral.setNotifyValue(true, for: c)
                     peripheral.readValue(for: c)
+                case N60Protocol.keyMapCharUUID:
+                    keyMapChar = c
+                    if c.properties.contains(.read) {
+                        peripheral.readValue(for: c)
+                    }
                 default:
                     break
                 }
@@ -471,7 +492,7 @@ extension N60BLEManager: CBPeripheralDelegate {
                 connectionState = .connected
                 N60SharedState.shared.isConnected = true
                 peripheral.readRSSI()
-                appendLog("N60 GATT ready (1001/1002/0008)")
+                appendLog("N60 GATT ready (\(writeModeDescription))")
 
                 if let queued = pendingCommand {
                     pendingCommand = nil
@@ -487,6 +508,15 @@ extension N60BLEManager: CBPeripheralDelegate {
         Task { @MainActor in
             if let error = error {
                 appendLog("ERR write \(characteristic.uuid.uuidString.prefix(8)): \(error.localizedDescription)")
+                // Automatic fallback to writeWithoutResponse if .withResponse was rejected
+                if preferredWriteType == .withResponse,
+                   characteristic.properties.contains(.writeWithoutResponse),
+                   let retryData = lastWrittenCommand {
+                    preferredWriteType = .withoutResponse
+                    writeModeDescription = "无应答直写 (WNR 自动回退)"
+                    appendLog("Fallback -> WNR resending \(N60Protocol.hexString(retryData))")
+                    peripheral.writeValue(retryData, for: characteristic, type: .withoutResponse)
+                }
             } else {
                 appendLog("ACK write \(characteristic.uuid.uuidString.prefix(8)) OK")
             }
@@ -520,12 +550,17 @@ extension N60BLEManager: CBPeripheralDelegate {
                 appendLog("RX 1002: \(hex)")
                 let snapshot = N60Protocol.parseTLVResponse(data)
                 if let m = snapshot.mode {
-                    let previousMain = modeState.mainMode
-                    modeState = m
-                    N60SharedState.shared.modeState = m
-                    // Play custom cue when user switches mode via earbud stem long-press
-                    if hasReceivedInitialSnapshot && m.mainMode != previousMain {
-                        N60SoundEngine.shared.playModeCue(for: m.mainMode)
+                    // AncEchoGuard: ignore stale echo within 2.5s of our own command
+                    let withinGuard = Date().timeIntervalSince(lastModeCommandSentAt) < 2.5
+                    if withinGuard, let target = lastModeCommandTarget, m.mainMode != target.mainMode {
+                        appendLog("AncEchoGuard dropped stale echo: \(m.displayTitle)")
+                    } else {
+                        let previousMain = modeState.mainMode
+                        modeState = m
+                        N60SharedState.shared.modeState = m
+                        if hasReceivedInitialSnapshot && m.mainMode != previousMain {
+                            N60SoundEngine.shared.playModeCue(for: m.mainMode)
+                        }
                     }
                 }
                 if let wear = snapshot.wearDetection {
@@ -542,6 +577,12 @@ extension N60BLEManager: CBPeripheralDelegate {
                 if let bal = snapshot.channelBalance {
                     channelBalance = bal
                     N60SharedState.shared.channelBalance = bal
+                }
+                if let game = snapshot.gameMode {
+                    gameModeEnabled = game
+                }
+                if let sleep = snapshot.sleepMode {
+                    sleepModeEnabled = sleep
                 }
                 hasReceivedInitialSnapshot = true
                 onStateChanged?()

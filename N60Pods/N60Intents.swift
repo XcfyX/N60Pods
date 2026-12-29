@@ -19,7 +19,7 @@ enum N60QuickPreset: String, AppEnum {
         .ancIndoor: "室内降噪",
         .transparency: "通透模式",
         .transparencyVocal: "人声增强通透",
-        .normal: "正常（关闭）"
+        .normal: "关闭"
     ]
 
     var modeState: N60Protocol.ModeState {
@@ -42,9 +42,11 @@ enum N60QuickPreset: String, AppEnum {
     }
 }
 
-struct CycleN60ModeIntent: AppIntent {
+/// Conforms to `LiveActivityIntent` so tapping buttons in Dynamic Island / Lock Screen
+/// runs silently in the background without launching or jumping into the app!
+struct CycleN60ModeIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "循环切换 N60 降噪模式"
-    static var description = IntentDescription("在自适应降噪、通透、正常模式之间一键循环切换。")
+    static var description = IntentDescription("在自适应降噪、通透、关闭模式之间一键循环切换。")
     static var openAppWhenRun: Bool = false
 
     @MainActor
@@ -59,9 +61,9 @@ struct CycleN60ModeIntent: AppIntent {
     }
 }
 
-struct SetN60ModeIntent: AppIntent {
+struct SetN60ModeIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "设置 N60 降噪模式"
-    static var description = IntentDescription("将 QCY MeloBuds N60 切换到指定的降噪、通透或正常模式。")
+    static var description = IntentDescription("将 QCY MeloBuds N60 切换到指定的降噪、通透或关闭模式。")
     static var openAppWhenRun: Bool = false
 
     @Parameter(title: "模式", default: .ancAdaptive)
@@ -85,7 +87,7 @@ struct SetN60ModeIntent: AppIntent {
     }
 }
 
-struct ToggleConversationModeIntent: AppIntent {
+struct ToggleConversationModeIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "开关 N60 对话模式"
     static var description = IntentDescription("一键暂停媒体并切换人声增强通透；再次点击自动恢复原降噪模式与播放。")
     static var openAppWhenRun: Bool = false

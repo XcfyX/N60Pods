@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var ble: N60BLEManager
@@ -18,7 +19,7 @@ struct ContentView: View {
 
             SettingsView()
                 .tabItem {
-                    Label("设置", systemImage: "slider.horizontal.3")
+                    Label("设置", systemImage: "gearshape.fill")
                 }
         }
     }
@@ -28,6 +29,7 @@ private struct N60HomeView: View {
     @EnvironmentObject var ble: N60BLEManager
     @EnvironmentObject var smart: N60SmartFeatures
 
+    @Namespace private var modePillNamespace
     @State private var selectedANCScene: N60Protocol.ANCScene = .adaptive
     @State private var selectedANCLevel: Int = 2
     @State private var selectedTransSub: N60Protocol.TransparencySubMode = .standard
@@ -35,41 +37,99 @@ private struct N60HomeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerCard
-                    batteryCard
-                    conversationModeCard
-                    modeSwitcherCard
-                    if ble.modeState.mainMode == .anc {
-                        ancDetailCard
-                    } else if ble.modeState.mainMode == .transparency {
-                        transparencyDetailCard
+            List {
+                // 1. Apple AirPods-style Hero Header + 3-Battery Row (borderless, airy)
+                Section {
+                    VStack(spacing: 18) {
+                        heroVisual
+                        batteryStrip
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
+
+                // 2. Native AirPods Noise Control Pill Bar
+                Section {
+                    VStack(spacing: 14) {
+                        airPodsModeSegmentedBar
+
+                        if ble.modeState.mainMode == .anc {
+                            ancSubControls
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        } else if ble.modeState.mainMode == .transparency {
+                            transparencySubControls
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.84), value: ble.modeState.mainMode)
+                } header: {
+                    Text("噪声控制")
+                }
+
+                // 3. Native iOS Settings Quick Controls
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { ble.isConversationMode },
+                        set: { _ in
+                            haptic(.medium)
+                            Task { _ = await ble.toggleConversationMode() }
+                        }
+                    )) {
+                        HStack(spacing: 12) {
+                            AppleIconBadge(symbol: "cup.and.saucer.fill", color: .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("对话感知 / 咖啡模式")
+                                    .font(.body)
+                                Text("暂停媒体并开启人声增强通透")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { smart.isLiveActivityRunning },
+                        set: { enabled in
+                            haptic(.light)
+                            if enabled {
+                                smart.startLiveActivity()
+                            } else {
+                                smart.endLiveActivity()
+                            }
+                        }
+                    )) {
+                        HStack(spacing: 12) {
+                            AppleIconBadge(symbol: "platter.filled.top.and.arrow.up.iphone", color: .blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("灵动岛与锁屏控制")
+                                    .font(.body)
+                                Text("在锁屏和灵动岛原地切换，不跳转 App")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("快捷控制")
+                }
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("N60Pods")
+            .listStyle(.insetGrouped)
+            .navigationTitle("耳机")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        smart.toggleLiveActivity()
-                    } label: {
-                        Label(
-                            smart.isLiveActivityRunning ? "灵动岛运行中" : "开启灵动岛",
-                            systemImage: smart.isLiveActivityRunning ? "pill.fill" : "pill"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(smart.isLiveActivityRunning ? .blue : .secondary)
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        ble.refreshStatus()
+                        haptic(.light)
+                        if ble.connectionState == .connected {
+                            ble.refreshStatus()
+                        } else {
+                            ble.startAutoConnect()
+                        }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: ble.connectionState == .connected ? "arrow.clockwise" : "dot.radiowaves.left.and.right")
                     }
                 }
             }
@@ -82,229 +142,152 @@ private struct N60HomeView: View {
         }
     }
 
-    private var headerCard: some View {
-        HStack(spacing: 14) {
+    // MARK: - Apple AirPods Hero Visual
+
+    private var heroVisual: some View {
+        VStack(spacing: 10) {
             ZStack {
                 Circle()
-                    .fill(statusColor.opacity(0.16))
-                    .frame(width: 54, height: 54)
+                    .fill(
+                        RadialGradient(
+                            colors: [statusTint.opacity(0.16), statusTint.opacity(0.0)],
+                            center: .center,
+                            startRadius: 12,
+                            endRadius: 68
+                        )
+                    )
+                    .frame(width: 136, height: 136)
+
                 Image(systemName: "airpodspro")
-                    .font(.system(size: 25, weight: .semibold))
-                    .foregroundStyle(statusColor)
+                    .font(.system(size: 56, weight: .light))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(ble.connectionState == .connected ? .primary : .secondary)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(ble.deviceName)
-                    .font(.headline)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 8, height: 8)
-                    Text(ble.connectionState.title)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if ble.connectionState == .connected {
-                        Text("· \(ble.modeState.displayTitle)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                    }
-                }
+            Text(ble.deviceName)
+                .font(.title3.weight(.semibold))
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusTint)
+                    .frame(width: 7, height: 7)
+                Text(connectionSubtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-
-            Spacer()
-
-            Button {
-                if ble.connectionState == .connected {
-                    ble.disconnect()
-                } else {
+            .onTapGesture {
+                if ble.connectionState != .connected {
                     ble.startAutoConnect()
                 }
-            } label: {
-                Text(ble.connectionState == .connected ? "断开" : "连接")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(ble.connectionState == .connected ? Color(.secondarySystemFill) : Color.accentColor)
-                    .foregroundStyle(ble.connectionState == .connected ? Color.primary : Color.white)
-                    .clipShape(Capsule())
             }
         }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private var batteryCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("实时电量")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let rssi = ble.currentRSSI {
-                    Label("\(rssi) dBm", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 14) {
-                BatteryRingView(title: "左耳", symbol: "l.circle.fill", level: ble.batteryState.left)
-                BatteryRingView(title: "右耳", symbol: "r.circle.fill", level: ble.batteryState.right)
-                BatteryRingView(title: "充电仓", symbol: "case.fill", level: ble.batteryState.caseLevel)
-            }
+    private var batteryStrip: some View {
+        HStack(spacing: 24) {
+            AirPodsBatteryRing(label: "左耳", level: ble.batteryState.left)
+            AirPodsBatteryRing(label: "右耳", level: ble.batteryState.right)
+            AirPodsBatteryRing(label: "充电仓", level: ble.batteryState.caseLevel)
         }
-        .padding(18)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 12)
     }
 
-    private var conversationModeCard: some View {
-        Button {
-            Task {
-                _ = await ble.toggleConversationMode()
-            }
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(ble.isConversationMode ? Color.white.opacity(0.22) : Color.orange.opacity(0.16))
-                        .frame(width: 46, height: 46)
-                    Image(systemName: "cup.and.saucer.fill")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(ble.isConversationMode ? .white : .orange)
-                }
+    // MARK: - AirPods 3-Pill Sliding Noise Control Bar
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ble.isConversationMode ? "对话模式已开启 · 点击恢复" : "一键对话 / 咖啡模式")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(ble.isConversationMode ? .white : .primary)
-                    Text(ble.isConversationMode ? "已暂停媒体并开启人声增强通透" : "暂停音乐 + 切人声增强通透，再按自动恢复降噪与播放")
-                        .font(.caption)
-                        .foregroundStyle(ble.isConversationMode ? .white.opacity(0.85) : .secondary)
-                        .multilineTextAlignment(.leading)
-                }
-
-                Spacer()
-
-                Image(systemName: ble.isConversationMode ? "checkmark.circle.fill" : "chevron.right")
-                    .font(.headline)
-                    .foregroundStyle(ble.isConversationMode ? .white : .secondary)
-            }
-            .padding(16)
-            .background(
-                ble.isConversationMode
-                    ? AnyShapeStyle(LinearGradient(colors: [.orange, .pink], startPoint: .leading, endPoint: .trailing))
-                    : AnyShapeStyle(Color(.secondarySystemGroupedBackground))
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var modeSwitcherCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("噪声控制")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 10) {
-                ForEach([N60Protocol.MainMode.anc, .normal, .transparency], id: \.self) { mode in
-                    let isSelected = (ble.modeState.mainMode == mode)
-                    Button {
-                        switch mode {
-                        case .anc:
-                            let levelByte = UInt8(selectedANCScene.supportsStrength ? selectedANCLevel : 0)
-                            ble.setMode(.init(mainMode: .anc, scene: selectedANCScene.rawValue, level: levelByte))
-                        case .normal:
-                            ble.setMode(.normal)
-                        case .transparency:
-                            let lvl = UInt8(selectedTransSub == .standard ? selectedTransLevel : 0)
-                            ble.setMode(.init(mainMode: .transparency, scene: selectedTransSub.rawValue, level: lvl))
-                        }
-                    } label: {
-                        VStack(spacing: 8) {
-                            Image(systemName: mode.symbolName)
-                                .font(.title2.weight(.semibold))
-                            Text(mode.title)
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(isSelected ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    private var airPodsModeSegmentedBar: some View {
+        HStack(spacing: 4) {
+            ForEach([N60Protocol.MainMode.anc, .normal, .transparency], id: \.self) { mode in
+                let isSelected = (ble.modeState.mainMode == mode)
+                Button {
+                    haptic(.light)
+                    switch mode {
+                    case .anc:
+                        let lvl = UInt8(selectedANCScene.supportsStrength ? selectedANCLevel : 0)
+                        ble.setMode(.init(mainMode: .anc, scene: selectedANCScene.rawValue, level: lvl))
+                    case .normal:
+                        ble.setMode(.normal)
+                    case .transparency:
+                        let lvl = UInt8(selectedTransSub == .standard ? selectedTransLevel : 0)
+                        ble.setMode(.init(mainMode: .transparency, scene: selectedTransSub.rawValue, level: lvl))
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: mode.symbolName)
+                            .font(.system(size: 20, weight: .medium))
+                        Text(mode.title)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(.systemBackground))
+                                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                                .matchedGeometryEffect(id: "modePill", in: modePillNamespace)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(18)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(4)
+        .background(Color(.tertiarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private var ancDetailCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("降噪场景")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+    // MARK: - Inline ANC & Transparency Refinements
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 10)], spacing: 10) {
-                ForEach(N60Protocol.ANCScene.allCases) { scene in
-                    let isSelected = (selectedANCScene == scene)
-                    Button {
-                        selectedANCScene = scene
-                        let lvl = UInt8(scene.supportsStrength ? selectedANCLevel : 0)
-                        ble.setMode(.init(mainMode: .anc, scene: scene.rawValue, level: lvl))
-                    } label: {
-                        Text(scene.title)
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(isSelected ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemGroupedBackground))
-                            .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
+    private var ancSubControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(N60Protocol.ANCScene.allCases) { scene in
+                        let selected = (selectedANCScene == scene)
+                        Button {
+                            haptic(.light)
+                            selectedANCScene = scene
+                            let lvl = UInt8(scene.supportsStrength ? selectedANCLevel : 0)
+                            ble.setMode(.init(mainMode: .anc, scene: scene.rawValue, level: lvl))
+                        } label: {
+                            Text(scene.title)
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(selected ? Color.accentColor : Color(.tertiarySystemFill))
+                                .foregroundStyle(selected ? .white : .primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
             if selectedANCScene.supportsStrength {
-                Divider()
                 HStack {
                     Text("降噪深度")
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Picker("深度", selection: $selectedANCLevel) {
-                        Text("1 档").tag(0)
-                        Text("2 档").tag(1)
-                        Text("3 档").tag(2)
+                        Text("轻度").tag(0)
+                        Text("均衡").tag(1)
+                        Text("深度").tag(2)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 190)
+                    .frame(width: 180)
                     .onChange(of: selectedANCLevel) { _, newLvl in
+                        haptic(.light)
                         ble.setMode(.init(mainMode: .anc, scene: selectedANCScene.rawValue, level: UInt8(newLvl)))
                     }
                 }
             }
         }
-        .padding(18)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private var transparencyDetailCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("通透细调")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-
+    private var transparencySubControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
             Picker("通透模式", selection: $selectedTransSub) {
                 ForEach(N60Protocol.TransparencySubMode.allCases) { sub in
                     Text(sub.title).tag(sub)
@@ -312,20 +295,16 @@ private struct N60HomeView: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: selectedTransSub) { _, newSub in
+                haptic(.light)
                 let lvl = UInt8(newSub == .standard ? selectedTransLevel : 0)
                 ble.setMode(.init(mainMode: .transparency, scene: newSub.rawValue, level: lvl))
             }
 
             if selectedTransSub == .standard {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("通透等级")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(selectedTransLevel) / 6")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                    }
+                HStack(spacing: 12) {
+                    Text("通透强度")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Slider(
                         value: Binding(
                             get: { Double(selectedTransLevel) },
@@ -342,20 +321,32 @@ private struct N60HomeView: View {
                             ))
                         }
                     }
+                    Text("\(selectedTransLevel)")
+                        .font(.footnote.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18)
                 }
             }
         }
-        .padding(18)
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private var statusColor: Color {
+    private var statusTint: Color {
         switch ble.connectionState {
         case .connected: return .green
         case .scanning, .connecting: return .orange
         case .disconnected, .bluetoothOff: return .secondary
         }
+    }
+
+    private var connectionSubtitle: String {
+        if ble.connectionState == .connected {
+            return "已连接 · \(ble.modeState.displayTitle)"
+        }
+        return "\(ble.connectionState.title) · 轻点重连"
+    }
+
+    private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 
     private func syncLocalControls(from state: N60Protocol.ModeState) {
@@ -375,9 +366,8 @@ private struct N60HomeView: View {
     }
 }
 
-struct BatteryRingView: View {
-    let title: String
-    let symbol: String
+struct AirPodsBatteryRing: View {
+    let label: String
     let level: Int?
 
     private var progress: CGFloat {
@@ -385,37 +375,45 @@ struct BatteryRingView: View {
     }
 
     private var ringColor: Color {
-        guard let lvl = level else { return .secondary.opacity(0.35) }
+        guard let lvl = level else { return .secondary.opacity(0.3) }
         if lvl <= 20 { return .red }
-        if lvl <= 40 { return .orange }
+        if lvl <= 35 { return .orange }
         return .green
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             ZStack {
                 Circle()
-                    .stroke(Color.secondary.opacity(0.18), lineWidth: 7)
+                    .stroke(Color(.tertiarySystemFill), lineWidth: 5)
                 Circle()
                     .trim(from: 0, to: progress)
-                    .stroke(ringColor, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 0.35), value: progress)
 
-                VStack(spacing: 2) {
-                    Image(systemName: symbol)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(level.map { "\($0)%" } ?? "--")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                }
+                Text(level.map { "\($0)%" } ?? "--")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
             }
-            .frame(width: 78, height: 78)
+            .frame(width: 58, height: 58)
 
-            Text(title)
-                .font(.caption.weight(.medium))
+            Text(label)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity)
+    }
+}
+
+struct AppleIconBadge: View {
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 29, height: 29)
+            .background(color.gradient)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }

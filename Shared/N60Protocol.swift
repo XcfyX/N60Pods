@@ -7,9 +7,10 @@ enum N60Protocol {
     static let writeCharUUID = CBUUID(string: "00001001-0000-1000-8000-00805F9B34FB")
     static let notifyCharUUID = CBUUID(string: "00001002-0000-1000-8000-00805F9B34FB")
     static let batteryCharUUID = CBUUID(string: "00000008-0000-1000-8000-00805F9B34FB")
+    static let keyMapCharUUID = CBUUID(string: "0000000D-0000-1000-8000-00805F9B34FB")
 
-    /// QCY BLE Manufacturer Company IDs (0x521C = 21020, 0x522C = 21036)
-    static let qcyCompanyIDs: Set<UInt16> = [0x521C, 0x522C]
+    /// QCY BLE Manufacturer Company IDs (0x521C = 21020, 0x522C = 21036, 0x05D6 = 1494)
+    static let qcyCompanyIDs: Set<UInt16> = [0x521C, 0x522C, 0x05D6]
 
     enum MainMode: UInt8, CaseIterable, Codable, Identifiable, Hashable {
         case anc = 0x01
@@ -21,7 +22,7 @@ enum N60Protocol {
         var title: String {
             switch self {
             case .anc: return "降噪"
-            case .normal: return "正常"
+            case .normal: return "关闭"
             case .transparency: return "通透"
             }
         }
@@ -94,7 +95,7 @@ enum N60Protocol {
         var displayTitle: String {
             switch mainMode {
             case .normal:
-                return "正常"
+                return "关闭"
             case .anc:
                 let sceneName = ANCScene(rawValue: scene)?.title ?? "降噪"
                 if let s = ANCScene(rawValue: scene), s.supportsStrength {
@@ -109,7 +110,6 @@ enum N60Protocol {
             }
         }
 
-        /// Cycles: ANC -> Transparency -> Normal -> ANC
         func nextQuickMode() -> ModeState {
             switch mainMode {
             case .anc:
@@ -155,6 +155,8 @@ enum N60Protocol {
         var promptVolume: Int?
         var promptVolumeMax: Int?
         var channelBalance: Int?
+        var gameMode: Bool?
+        var sleepMode: Bool?
     }
 
     // MARK: - Verified Query Commands (Opcode 0xFE)
@@ -177,22 +179,32 @@ enum N60Protocol {
 
     // MARK: - Verified Write Commands
 
-    /// Live-verified on N60: FF 04 1D 02 <vol> 00 (QCY App uses 04=较小, 06=中等, 08=较大; max=0x0F=15)
+    /// Live-verified on N60 & Wuqi: FF 04 1D 02 <vol> 00 (0 = DSP mute, 1..15 volume)
     static func setPromptVolumeCommand(_ level: Int) -> Data {
         let clamped = UInt8(max(0, min(15, level)))
         return Data([0xFF, 0x04, 0x1D, 0x02, clamped, 0x00])
     }
 
-    /// Wear detection TLV (snapshot: 2C 03 01 01 01)
+    /// Wuqi 0x2C wear detection: On = 01 01 01, Disable = 02 01 01
     static func setWearDetectionCommand(enabled: Bool) -> Data {
-        let v: UInt8 = enabled ? 0x01 : 0x00
-        return Data([0xFF, 0x05, 0x2C, 0x03, v, v, v])
+        let first: UInt8 = enabled ? 0x01 : 0x02
+        return Data([0xFF, 0x05, 0x2C, 0x03, first, 0x01, 0x01])
     }
 
-    /// Channel balance TLV (snapshot: 16 01 32 where 0x32 = 50 center, 0 = full left, 100 = full right)
+    /// Channel balance: 0x32 = 50 center (0 full left, 100 full right)
     static func setChannelBalanceCommand(_ balance: Int) -> Data {
         let clamped = UInt8(max(0, min(100, balance)))
         return Data([0xFF, 0x03, 0x16, 0x01, clamped])
+    }
+
+    /// Game mode (0x09): 01 = ON, 02 = OFF
+    static func setGameModeCommand(enabled: Bool) -> Data {
+        Data([0xFF, 0x03, 0x09, 0x01, enabled ? 0x01 : 0x02])
+    }
+
+    /// Sleep mode (0x10): 01 = ON, 00 = OFF
+    static func setSleepModeCommand(enabled: Bool) -> Data {
+        Data([0xFF, 0x03, 0x10, 0x01, enabled ? 0x01 : 0x00])
     }
 
     static func parseTLVResponse(_ data: Data) -> ParsedSnapshot {
@@ -225,6 +237,10 @@ enum N60Protocol {
                 }
             case 0x16 where payload.count >= 1:
                 result.channelBalance = Int(payload[0])
+            case 0x09 where payload.count >= 1:
+                result.gameMode = (payload[0] == 0x01)
+            case 0x10 where payload.count >= 1:
+                result.sleepMode = (payload[0] == 0x01)
             default:
                 break
             }
